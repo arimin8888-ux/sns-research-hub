@@ -76,6 +76,10 @@ button:disabled{opacity:.5;cursor:default}
 .list li{margin:2px 0}
 .badge{display:inline-block;font-size:13px;font-weight:700;background:var(--accbg);color:var(--acc);border-radius:6px;padding:2px 8px;margin-bottom:12px}
 .final{margin-top:16px;display:grid;gap:8px}
+.toggles{display:flex;flex-wrap:wrap;gap:6px}
+.toggles button{min-height:40px;padding:0 14px;border-radius:99px;font-weight:500;font-size:14px;border-color:var(--line)}
+.toggles button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.auto{font-weight:700;color:var(--acc)}
 .note{font-size:13px;color:var(--mute);margin-top:10px}
 details{margin-top:10px;font-size:14px}
 details summary{cursor:pointer;font-weight:700}
@@ -88,7 +92,7 @@ details summary{cursor:pointer;font-weight:700}
 
 <div class="wrap">
   <h1>フリマ出品アシスタント</h1>
-  <p class="lead">写真を撮る → AIが商品を読み取る → 売れた価格で相場を確かめる → 出品文と価格が完成。最後にメルカリの出品画面で写真を選び、貼り付けて「出品する」を押すだけ。</p>
+  <p class="lead">写真を撮れば自動で分析。売り切れ一覧のスクショを入れれば相場もわかる。最後は「次をコピー」で順に貼り付けて「出品する」を押すだけ。</p>
 
   <div class="grid">
     <main>
@@ -104,8 +108,9 @@ details summary{cursor:pointer;font-weight:700}
           </div>
           <div class="thumbs" id="thumbs"></div>
         </div>
-        <label class="f" for="memo">わかっていることのメモ（任意）</label>
-        <textarea id="memo" rows="2" placeholder="例：2024年に購入、使用5回ほど、箱・充電ケーブルあり、喫煙者なし"></textarea>
+        <label class="f">当てはまるものをタップ（任意）</label>
+        <div class="toggles" id="toggles"></div>
+        <details><summary>メモを書く</summary><textarea id="memo" rows="2" placeholder="例：2024年に購入、充電ケーブルあり"></textarea></details>
         <div class="row" style="margin-top:12px"><button class="pri" id="analyze">AIで分析する</button><button id="stop" hidden>止める</button></div>
         <div class="status" id="st1"></div>
       </section>
@@ -120,10 +125,12 @@ details summary{cursor:pointer;font-weight:700}
 
       <section class="step" id="s3">
         <h2><b>3</b>売れた価格で相場を確かめる</h2>
-        <p class="hint">下のリンクで「売り切れ」の検索結果を開き、ページ全体をコピーして貼り付けてください。「¥3,200」のような金額だけを自動で拾います。数字を手で並べてもOK。</p>
+        <p class="hint">「売り切れ」のリンクを開いてスクショを撮り、ここに入れるだけ。AIが価格を読み取ります。省略するとAIの目安価格で進みます。</p>
         <div class="chips" id="links"></div>
-        <label class="f" for="paste">売れた価格（貼り付け）</label>
-        <textarea id="paste" rows="3" placeholder="¥3,200 ¥2,980 ¥3,500 … または 3200 2980 3500"></textarea>
+        <div class="row" style="margin-top:12px"><label class="btn pri" for="shot">スクショを入れる</label><input id="shot" type="file" accept="image/*" multiple hidden></div>
+        <div class="status" id="st3"></div>
+        <details><summary>価格を貼り付け・手入力する</summary>
+        <textarea id="paste" rows="3" placeholder="¥3,200 ¥2,980 ¥3,500 … または 3200 2980 3500"></textarea></details>
         <div id="strip" class="strip"></div>
         <div class="hint" id="stats"></div>
         <div class="plans" id="plans"></div>
@@ -158,7 +165,8 @@ details summary{cursor:pointer;font-weight:700}
         </div>
         <table class="calc"><tbody id="calc"></tbody></table>
         <div class="final">
-          <button class="pri" id="copyAll">全部まとめてコピー</button>
+          <button class="pri" id="next">次をコピー：商品名</button>
+          <button id="copyAll">全部まとめてコピー（メモ用）</button>
           <a class="btn" id="openSell" href="https://jp.mercari.com/sell/create" target="_blank" rel="noopener">メルカリの出品画面を開く</a>
           <button id="save">この下書きを保存</button>
         </div>
@@ -225,7 +233,7 @@ function render(){
     if(!$('price').dataset.manual)$('price').value=P[S.plan][1];
   }else{
     $('strip').innerHTML='';$('plans').innerHTML='';
-    $('stats').textContent=S.prices.length?`価格が${S.prices.length}件だけです。3件以上で相場を計算します。`:'まだ価格がありません。';
+    $('stats').textContent=S.prices.length?`価格が${S.prices.length}件だけです。3件以上で相場を計算します。`:(S.ai&&S.ai.price_guess?`相場は未確認です。AIの目安 ¥${yen(S.ai.price_guess)} を仮に入れています。`:'まだ価格がありません。');
     if(!$('price').value&&S.ai&&S.ai.price_guess)$('price').value=round(S.ai.price_guess);
   }
   const p=+$('price').value||0,sh=SHIP[+$('ship').value||0],fee=Math.floor(p*FEE),net=p-fee-sh[1];
@@ -242,14 +250,14 @@ function counts(){
 // photos
 function addFiles(fl){
   for(const f of fl){if(!f.type.startsWith('image/'))continue;if(S.photos.length>=8)break;S.photos.push({f,u:URL.createObjectURL(f)})}
-  drawThumbs();
+  drawThumbs();scheduleAuto();
 }
 function drawThumbs(){
   $('thumbs').innerHTML=S.photos.map((p,i)=>`<div style="background-image:url(${p.u})"><button data-rm="${i}" aria-label="削除">×</button></div>`).join('');
 }
 $('cam').onchange=e=>{addFiles(e.target.files);e.target.value=''};
 $('pick').onchange=e=>{addFiles(e.target.files);e.target.value=''};
-$('thumbs').onclick=e=>{const b=e.target.closest('[data-rm]');if(!b)return;const [r]=S.photos.splice(+b.dataset.rm,1);URL.revokeObjectURL(r.u);drawThumbs()};
+$('thumbs').onclick=e=>{const b=e.target.closest('[data-rm]');if(!b)return;const [r]=S.photos.splice(+b.dataset.rm,1);URL.revokeObjectURL(r.u);drawThumbs();if(autoT)scheduleAuto()};
 const drop=$('drop');
 drop.ondragover=e=>{e.preventDefault()};
 drop.ondrop=e=>{e.preventDefault();addFiles(e.dataTransfer.files)};
@@ -261,10 +269,12 @@ let sample=null,limits=null,ctl=null;
   else if(!limits?.images)$('st1').textContent='この表示では画像をAIに送れません。メモ欄に品名を書いて分析できます。';
 })();
 const ERR={not_granted:'AIの利用が許可されませんでした。手入力で進められます。',rate_limited:'混み合っています。少し待ってからもう一度押してください。',image_rejected:'写真を読み込めませんでした。別の写真を試してください。',refused:'この内容は分析できませんでした。',invalid_json:'結果をうまく読み取れませんでした。もう一度押してください。',session_expired:'再ログインが必要です。'};
-$('analyze').onclick=async()=>{
+async function analyze(){
+  clearInterval(autoT);
   const st=$('st1');st.className='status';
+  if($('analyze').disabled)return;
   if(!sample){st.textContent='この表示ではAI分析が使えません。';return}
-  const memo=$('memo').value.trim();
+  const memo=memoText();
   const canImg=!!limits?.images;
   if(!S.photos.length&&!memo){st.textContent='写真を1枚以上入れるか、メモに品名を書いてください。';return}
   const imgs=canImg?S.photos.slice(0,limits.images.maxCount||4).map(p=>p.f):[];
@@ -290,7 +300,7 @@ $('analyze').onclick=async()=>{
     if(!a||typeof a!=='object')throw{code:'invalid_json'};
     S.sample=false;$('sampleBadge').hidden=true;
     S.prices=[];$('paste').value='';delete $('price').dataset.manual;$('price').value='';
-    applyAI(a);
+    applyAI(a);step=0;$('next').textContent='次をコピー：商品名';
     st.textContent='分析完了。手順3で売れた価格を確かめましょう。';
     $('tag').classList.add('flash');setTimeout(()=>$('tag').classList.remove('flash'),400);
     $('s2').scrollIntoView({behavior:'smooth',block:'start'});
@@ -298,8 +308,51 @@ $('analyze').onclick=async()=>{
     if(e?.code!=='cancelled'){st.className='status err';st.textContent=ERR[e?.code]||'うまくいきませんでした。もう一度押してください。'}
     else st.textContent='止めました。';
   }finally{$('analyze').disabled=false;$('stop').hidden=true}
-};
+}
+$('analyze').onclick=analyze;
 $('stop').onclick=()=>ctl?.abort();
+
+// quick toggles instead of typing
+const TOG=['新品・未開封','数回使用','使用感あり','箱あり','付属品すべてあり','説明書あり','動作確認済み','喫煙者なし','ペットなし','クリーニング済み'];
+const on=new Set();
+$('toggles').innerHTML=TOG.map((t,i)=>`<button type="button" data-t="${i}" aria-pressed="false">${esc(t)}</button>`).join('');
+$('toggles').onclick=e=>{const b=e.target.closest('[data-t]');if(!b)return;const t=TOG[+b.dataset.t];on.has(t)?on.delete(t):on.add(t);b.setAttribute('aria-pressed',on.has(t));if(autoT)scheduleAuto()};
+function memoText(){return [...on,$('memo').value.trim()].filter(Boolean).join('、')}
+
+// auto-run analysis a few seconds after the last photo
+let autoT=0;
+function scheduleAuto(){
+  clearInterval(autoT);autoT=0;
+  if(!sample||!S.photos.length||$('analyze').disabled)return;
+  let n=4;const st=$('st1');st.className='status auto';
+  const tick=()=>{if(n<=0){clearInterval(autoT);autoT=0;analyze();return}st.textContent=`${n}秒後に自動で分析します（もう1枚撮る・タップで選ぶなら今のうちに）`;n--};
+  tick();autoT=setInterval(tick,1000);
+}
+
+// read sold prices from a screenshot
+$('shot').onchange=async e=>{
+  const fs=[...e.target.files].filter(f=>f.type.startsWith('image/'));e.target.value='';
+  const st=$('st3');st.className='status';
+  if(!fs.length)return;
+  if(!sample||!limits?.images){st.textContent='この表示ではスクショを読めません。下の「価格を貼り付け」を使ってください。';return}
+  st.textContent='スクショから価格を読み取っています…';
+  try{
+    const r=await sample.json(`添付はメルカリの検索結果のスクリーンショットです。各商品カードに表示されている販売価格（円）をすべて読み取ってください。広告や「おすすめ」欄、送料表示、ポイント表示の数字は除きます。商品名が「${$('kw').value}」と明らかに違う商品（ケースだけ、部品だけ、別モデル等）は除外してください。
+次の形のJSONだけを返す：{"prices":[3200,2980],"excluded":2}`,{images:fs.slice(0,limits.images.maxCount||4),modelTier:'quick'});
+    const add=(r?.prices||[]).map(Number).filter(n=>n>=300&&n<=9999999);
+    if(!add.length){st.textContent='価格が見つかりませんでした。「売り切れ」の一覧画面のスクショか確認してください。';return}
+    if(S.sample){S.prices=[];S.sample=false}
+    S.prices.push(...add);
+    $('paste').value=S.prices.map(p=>'¥'+yen(p)).join(' ');
+    delete $('price').dataset.manual;render();
+    st.textContent=`${add.length}件を読み取りました${r.excluded?`（別の商品${r.excluded}件は除外）`:''}。もっと集めるならスクショを追加。`;
+  }catch(err){st.className='status err';st.textContent=ERR[err?.code]||'読み取れませんでした。もう一度試してください。'}
+};
+
+// one button: copy fields in the order Mercari asks for them
+const ORDER=[['商品名',()=>$('title').value],['説明',()=>$('desc').value],['価格',()=>String(+$('price').value||'')]];
+let step=0;
+$('next').onclick=async()=>{const [l,g]=ORDER[step];await copy(g(),l);step=(step+1)%ORDER.length;$('next').textContent=step?`次をコピー：${ORDER[step][0]}`:'もう一度：商品名から'};
 
 // inputs
 $('kw').oninput=links;
